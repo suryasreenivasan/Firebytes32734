@@ -1,0 +1,270 @@
+package org.firstinspires.ftc.teamcode;
+
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.util.Range;
+
+/**
+ * TeleOp with mecanum drive, intake, flower, transfer, and a velocity-controlled flywheel.
+ *
+ * CONTROLS (all on gamepad1):
+ *   Left stick          - drive forward/back + strafe
+ *   Right stick X       - turn
+ *   Right trigger       - intake in   (left trigger = intake out)
+ *   Right bumper (hold) - flower forward (left bumper = flower reverse)
+ *   Y                   - toggle transfer on/off
+ *   A                   - toggle flywheel on/off
+ *   Dpad up / down      - flywheel target RPM +/- RPM_STEP
+ *   Dpad right / left   - flywheel preset HIGH / LOW RPM
+ *
+ * Hardware config names must match the strings in the "HARDWARE NAMES" section below.
+ */
+@TeleOp(name = "Flywheel TeleOp", group = "TeleOp")
+public class FlywheelTeleOp extends LinearOpMode {
+
+    // ---------------- HARDWARE NAMES (match your Robot Controller config) ----------------
+    private static final String FRONT_LEFT_NAME  = "left_front_drive";
+    private static final String FRONT_RIGHT_NAME = "right_front_drive";
+    private static final String BACK_LEFT_NAME   = "left_back_drive";
+    private static final String BACK_RIGHT_NAME  = "right_back_drive";
+    private static final String INTAKE_NAME      = "intake";
+    private static final String FLOWER_NAME      = "flower";
+    private static final String TRANSFER_NAME    = "transfer";
+    private static final String FLYWHEEL_NAME    = "flywheel";
+
+    // ---------------- FLYWHEEL: goBILDA 5202/5203 Yellow Jacket 6000 RPM (1:1) ----------------
+    /** Encoder counts per output revolution for the 1:1 (6000 RPM) Yellow Jacket. */
+    private static final double TICKS_PER_REV = 28.0;
+    private static final double MAX_RPM = 6000.0;
+
+    // PIDF for velocity control (RUN_USING_ENCODER). F ~= 32767 / maxTicksPerSec (2800) ~= 11.7
+    public static double FLYWHEEL_P = 10.0;
+    public static double FLYWHEEL_I = 3.0;
+    public static double FLYWHEEL_D = 0.0;
+    public static double FLYWHEEL_F = 12.0;
+
+    private static final double RPM_STEP = 100.0;
+    private static final double LOW_PRESET_RPM = 3000.0;
+    private static final double HIGH_PRESET_RPM = 4500.0;
+    private static final double DEFAULT_RPM = 3500.0;
+    /** How close (in RPM) the flywheel must be to the target to count as "ready". */
+    private static final double RPM_TOLERANCE = 100.0;
+
+    // ---------------- OTHER MECHANISM POWERS ----------------
+    private static final double TRANSFER_POWER = 1.0;
+    private static final double FLOWER_POWER = 1.0;
+
+    // ---------------- HARDWARE ----------------
+    private DcMotor frontLeft, frontRight, backLeft, backRight;
+    private DcMotor intake, flower, transfer;
+    private DcMotorEx flywheel;
+
+    // ---------------- STATE ----------------
+    private double targetRpm = DEFAULT_RPM;
+    private boolean flywheelOn = false;
+    private boolean transferOn = false;
+
+    // Previous button states for edge detection (one action per press)
+    private boolean prevA, prevY, prevDpadUp, prevDpadDown, prevDpadLeft, prevDpadRight;
+
+    @Override
+    public void runOpMode() {
+        initHardware();
+
+        telemetry.addLine("Initialized - press PLAY");
+        telemetry.update();
+        waitForStart();
+
+        while (opModeIsActive()) {
+            drive();
+            handleIntake();
+            handleFlower();
+            handleTransfer();
+            handleFlywheel();
+            updateTelemetry();
+        }
+
+        stopAll();
+    }
+
+    // =====================================================================================
+    // INIT
+    // =====================================================================================
+    private void initHardware() {
+        frontLeft  = hardwareMap.get(DcMotor.class, FRONT_LEFT_NAME);
+        frontRight = hardwareMap.get(DcMotor.class, FRONT_RIGHT_NAME);
+        backLeft   = hardwareMap.get(DcMotor.class, BACK_LEFT_NAME);
+        backRight  = hardwareMap.get(DcMotor.class, BACK_RIGHT_NAME);
+
+        // Same directions as pedro/Constants.java
+        frontLeft.setDirection(DcMotorSimple.Direction.FORWARD);
+        frontRight.setDirection(DcMotorSimple.Direction.REVERSE);
+        backLeft.setDirection(DcMotorSimple.Direction.FORWARD);
+        backRight.setDirection(DcMotorSimple.Direction.REVERSE);
+
+        for (DcMotor m : new DcMotor[]{frontLeft, frontRight, backLeft, backRight}) {
+            m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        }
+
+        intake   = hardwareMap.get(DcMotor.class, INTAKE_NAME);
+        flower   = hardwareMap.get(DcMotor.class, FLOWER_NAME);
+        transfer = hardwareMap.get(DcMotor.class, TRANSFER_NAME);
+        for (DcMotor m : new DcMotor[]{intake, flower, transfer}) {
+            m.setDirection(DcMotorSimple.Direction.FORWARD); // flip if a mechanism runs backwards
+            m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        }
+
+        flywheel = hardwareMap.get(DcMotorEx.class, FLYWHEEL_NAME);
+        flywheel.setDirection(DcMotorSimple.Direction.FORWARD); // flip if it spins the wrong way
+        flywheel.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT); // coast down, don't slam-brake
+        flywheel.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+        flywheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        setFlywheelPIDF(FLYWHEEL_P, FLYWHEEL_I, FLYWHEEL_D, FLYWHEEL_F);
+    }
+
+    // =====================================================================================
+    // MECANUM DRIVE (robot-centric)
+    // =====================================================================================
+    private void drive() {
+        double y  = -gamepad1.left_stick_y;  // forward is negative on the stick
+        double x  =  gamepad1.left_stick_x * 1.1; // counteract imperfect strafing
+        double rx =  gamepad1.right_stick_x;
+
+        double denominator = Math.max(Math.abs(y) + Math.abs(x) + Math.abs(rx), 1.0);
+        frontLeft.setPower((y + x + rx) / denominator);
+        backLeft.setPower((y - x + rx) / denominator);
+        frontRight.setPower((y - x - rx) / denominator);
+        backRight.setPower((y + x - rx) / denominator);
+    }
+
+    // =====================================================================================
+    // INTAKE / FLOWER / TRANSFER
+    // =====================================================================================
+    private void handleIntake() {
+        // Right trigger = in, left trigger = out (proportional)
+        intake.setPower(gamepad1.right_trigger - gamepad1.left_trigger);
+    }
+
+    private void handleFlower() {
+        if (gamepad1.right_bumper) {
+            flower.setPower(FLOWER_POWER);
+        } else if (gamepad1.left_bumper) {
+            flower.setPower(-FLOWER_POWER);
+        } else {
+            flower.setPower(0);
+        }
+    }
+
+    private void handleTransfer() {
+        if (gamepad1.y && !prevY) {
+            transferOn = !transferOn;
+        }
+        prevY = gamepad1.y;
+
+        if (transferOn) {
+            transferOn();
+        } else {
+            transferOff();
+        }
+    }
+
+    public void transferOn()  { transferOn = true;  transfer.setPower(TRANSFER_POWER); }
+    public void transferOff() { transferOn = false; transfer.setPower(0); }
+
+    // =====================================================================================
+    // FLYWHEEL
+    // =====================================================================================
+    private void handleFlywheel() {
+        if (gamepad1.a && !prevA) flywheelOn = !flywheelOn;
+        if (gamepad1.dpad_up && !prevDpadUp) targetRpm += RPM_STEP;
+        if (gamepad1.dpad_down && !prevDpadDown) targetRpm -= RPM_STEP;
+        if (gamepad1.dpad_right && !prevDpadRight) targetRpm = HIGH_PRESET_RPM;
+        if (gamepad1.dpad_left && !prevDpadLeft) targetRpm = LOW_PRESET_RPM;
+        targetRpm = Range.clip(targetRpm, 0, MAX_RPM);
+
+        prevA = gamepad1.a;
+        prevDpadUp = gamepad1.dpad_up;
+        prevDpadDown = gamepad1.dpad_down;
+        prevDpadLeft = gamepad1.dpad_left;
+        prevDpadRight = gamepad1.dpad_right;
+
+        if (flywheelOn) {
+            setFlywheelRPM(targetRpm);
+        } else {
+            stopFlywheel();
+        }
+    }
+
+    /** Spin the flywheel at the given RPM using the hub's built-in velocity PIDF. */
+    public void setFlywheelRPM(double rpm) {
+        rpm = Range.clip(rpm, 0, MAX_RPM);
+        flywheel.setVelocity(rpmToTicksPerSec(rpm));
+    }
+
+    /** Set velocity directly in encoder ticks per second. */
+    public void setFlywheelVelocity(double ticksPerSecond) {
+        flywheel.setVelocity(ticksPerSecond);
+    }
+
+    public void stopFlywheel() {
+        flywheel.setVelocity(0);
+        flywheel.setPower(0);
+    }
+
+    public double getFlywheelRPM() {
+        return ticksPerSecToRpm(flywheel.getVelocity());
+    }
+
+    public boolean isFlywheelAtSpeed() {
+        return flywheelOn && Math.abs(getFlywheelRPM() - targetRpm) <= RPM_TOLERANCE;
+    }
+
+    public void setFlywheelPIDF(double p, double i, double d, double f) {
+        flywheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, new PIDFCoefficients(p, i, d, f));
+    }
+
+    private static double rpmToTicksPerSec(double rpm) {
+        return rpm * TICKS_PER_REV / 60.0;
+    }
+
+    private static double ticksPerSecToRpm(double ticksPerSec) {
+        return ticksPerSec * 60.0 / TICKS_PER_REV;
+    }
+
+    // =====================================================================================
+    // TELEMETRY / SHUTDOWN
+    // =====================================================================================
+    private void updateTelemetry() {
+        PIDFCoefficients pidf = flywheel.getPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER);
+        telemetry.addData("Flywheel", flywheelOn ? "ON" : "OFF");
+        telemetry.addData("Target RPM", "%.0f", targetRpm);
+        telemetry.addData("Actual RPM", "%.0f", getFlywheelRPM());
+        // Diagnostics: if Encoder Pos never changes while spinning, the encoder cable is
+        // unplugged or in the wrong port, and the hub will just run the flywheel at full power.
+        telemetry.addData("Encoder Pos", flywheel.getCurrentPosition());
+        telemetry.addData("Velocity (ticks/s)", "%.0f", flywheel.getVelocity());
+        telemetry.addData("At Speed", isFlywheelAtSpeed() ? "YES - SHOOT" : "no");
+        telemetry.addData("PIDF", "P=%.2f I=%.2f D=%.2f F=%.2f", pidf.p, pidf.i, pidf.d, pidf.f);
+        telemetry.addData("Transfer", transferOn ? "ON" : "OFF");
+        telemetry.addData("Intake Power", "%.2f", intake.getPower());
+        telemetry.addData("Flower Power", "%.2f", flower.getPower());
+        telemetry.update();
+    }
+
+    private void stopAll() {
+        frontLeft.setPower(0);
+        frontRight.setPower(0);
+        backLeft.setPower(0);
+        backRight.setPower(0);
+        intake.setPower(0);
+        flower.setPower(0);
+        transferOff();
+        stopFlywheel();
+    }
+}
