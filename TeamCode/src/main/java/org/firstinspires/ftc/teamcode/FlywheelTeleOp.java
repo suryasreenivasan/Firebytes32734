@@ -1,6 +1,7 @@
 
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -11,6 +12,8 @@ import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.Range;
 import com.qualcomm.robotcore.hardware.PwmControl;
 import com.qualcomm.robotcore.hardware.ServoImplEx;
+
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 
 @TeleOp(name = "Flywheel TeleOp", group = "TeleOp")
 public class FlywheelTeleOp extends LinearOpMode {
@@ -25,6 +28,7 @@ public class FlywheelTeleOp extends LinearOpMode {
     private static final String TRANSFER_NAME    = "transfer";
     private static final String FLYWHEEL_NAME    = "flywheel";
     private static final String SERVO_NAME       = "servo";
+    private static final String PINPOINT_NAME    = "pinpoint";
 
     // ---------------- FLYWHEEL ----------------
     private static final double TICKS_PER_REV = 28.0;
@@ -65,6 +69,16 @@ public class FlywheelTeleOp extends LinearOpMode {
     private DcMotorEx flywheel;
     //private Servo servo;
 
+    // ---------------- HEADLESS (FIELD-CENTRIC) DRIVE ----------------
+    // Headless: pushing the stick "forward" always drives away from the driver,
+    // no matter which way the robot is facing. Uses the Pinpoint's built-in IMU.
+    //   gamepad1 X = toggle headless on/off
+    //   gamepad1 Y = reset heading (point the robot away from you, then press)
+    private static final boolean HEADLESS_DEFAULT = true;
+    private GoBildaPinpointDriver pinpoint;   // null if not found -> robot-centric only
+    private boolean headless = HEADLESS_DEFAULT;
+    private double headingOffset = 0.0;       // radians
+
     // ---------------- STATE ----------------
     private double targetRpm = DEFAULT_RPM;
     private boolean flywheelOn = false;
@@ -74,6 +88,7 @@ public class FlywheelTeleOp extends LinearOpMode {
 
     // Previous button states for edge detection
     private boolean prevA, prevY, prevB;
+    private boolean prevHeadlessToggle, prevHeadingReset;
     private boolean prevDpadUp, prevDpadDown;
     private boolean prevDpadLeft, prevDpadRight;
 
@@ -86,6 +101,9 @@ public class FlywheelTeleOp extends LinearOpMode {
         telemetry.update();
 
         waitForStart();
+
+        // Whatever way the robot faces at PLAY is "forward" for headless mode
+        resetHeading();
 
         while (opModeIsActive()) {
             drive();
@@ -140,6 +158,14 @@ public class FlywheelTeleOp extends LinearOpMode {
 
         setFlywheelPIDF(FLYWHEEL_P, FLYWHEEL_I, FLYWHEEL_D, FLYWHEEL_F);
 
+        // Pinpoint (heading for headless mode). If it's missing, fall back to normal driving.
+        try {
+            pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, PINPOINT_NAME);
+        } catch (Exception e) {
+            pinpoint = null;
+            headless = false;
+        }
+
         // Initialize servo
         //servo = hardwareMap.get(Servo.class, SERVO_NAME);
         //servo.setPosition(SERVO_ZERO_POSITION);
@@ -166,9 +192,25 @@ public class FlywheelTeleOp extends LinearOpMode {
 
     private void drive() {
 
+        if (gamepad1.x && !prevHeadlessToggle && pinpoint != null) headless = !headless;
+        if (gamepad1.y && !prevHeadingReset) resetHeading();
+        prevHeadlessToggle = gamepad1.x;
+        prevHeadingReset = gamepad1.y;
+
         double y  = -gamepad1.left_stick_y;
-        double x  = gamepad1.left_stick_x * 1.1;
+        double x  = gamepad1.left_stick_x;
         double rx = gamepad1.right_stick_x;
+
+        if (headless) {
+            // Rotate the stick input by the robot's heading so it's relative to the field
+            double heading = getHeading();
+            double rotX = x * Math.cos(-heading) - y * Math.sin(-heading);
+            double rotY = x * Math.sin(-heading) + y * Math.cos(-heading);
+            x = rotX;
+            y = rotY;
+        }
+
+        x *= 1.1; // counteract imperfect strafing
 
         double denominator = Math.max(Math.abs(y) + Math.abs(x) + Math.abs(rx), 1.0);
 
@@ -176,6 +218,20 @@ public class FlywheelTeleOp extends LinearOpMode {
         backLeft.setPower((y - x + rx) / denominator);
         frontRight.setPower((y - x - rx) / denominator);
         backRight.setPower((y + x - rx) / denominator);
+    }
+
+    /** Robot heading in radians (CCW positive), relative to the last reset. */
+    private double getHeading() {
+        if (pinpoint == null) return 0.0;
+        pinpoint.update();
+        return pinpoint.getPosition().getHeading(AngleUnit.RADIANS) - headingOffset;
+    }
+
+    /** Makes the robot's current facing direction "forward" for headless mode. */
+    private void resetHeading() {
+        if (pinpoint == null) return;
+        pinpoint.update();
+        headingOffset = pinpoint.getPosition().getHeading(AngleUnit.RADIANS);
     }
 
     // =====================================================================================
@@ -308,6 +364,12 @@ public class FlywheelTeleOp extends LinearOpMode {
 
         PIDFCoefficients pidf =
                 flywheel.getPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER);
+
+        telemetry.addData("Drive Mode", pinpoint == null ? "ROBOT-CENTRIC (no pinpoint found)"
+                : headless ? "HEADLESS (X to toggle, Y to reset)" : "ROBOT-CENTRIC (X to toggle)");
+        if (pinpoint != null) {
+            telemetry.addData("Heading (deg)", "%.1f", Math.toDegrees(getHeading()));
+        }
 
         telemetry.addData("Flywheel", flywheelOn ? "ON" : "OFF");
         telemetry.addData("Target RPM", "%.0f", targetRpm);
