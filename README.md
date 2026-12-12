@@ -12,6 +12,7 @@ This is an Android Studio project built on the official FTC SDK (v12.0) with [Pe
 | --- | --- |
 | `FlywheelTeleOp.java` | **Flywheel TeleOp**, the driver-controlled OpMode: mecanum drive, intake, flower, transfer, a velocity-controlled flywheel shooter and an angle servo |
 | `Auto.java` | Autonomous OpMode: follows a Pedro path from the start position to the park position |
+| `auto/` | **The 8 BIOBUZZ autos** (Solo and Shared for Red/Blue, Near/Far): see [doc/AUTONOMOUS.md](doc/AUTONOMOUS.md) for which one to run and a diagram of each |
 | `pedro/Constants.java` | Pedro Pathing setup: drivetrain motors, goBILDA Pinpoint odometry (4-bar pods) and follower tuning |
 | `pedro/Tuning.java`, `pedro/procedures/` | Pedro tuning OpModes (localization, drive and follower tests) |
 

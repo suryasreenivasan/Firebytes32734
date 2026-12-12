@@ -24,18 +24,22 @@ public final class AutoPoses {
     /** Half the robot's width; Auto.java's start poses sit this far off the wall. */
     static final double HALF_ROBOT = 8.843;
 
-    // ---------------- SHOOTING SPOT (red) ----------------
-    // Against the audience wall, straight in front of the red CELL that starts tipped up
-    // (the audience-end CELL of the red HIVE, centre x ~ 57.8). Both red robots shoot from
-    // here, taking turns. TODO(tune): line x up with the real CELL opening.
-    static final double[] SHOOT_SPOT = {57.8, HALF_ROBOT, 90};
+    // ---------------- SHOOTING SPOTS (red) ----------------
+    // SHOOT_SPOT_A: against the wall straight in front of our CELL that starts tipped up
+    // (red: audience wall, in front of the audience-end CELL of the red HIVE, centre x ~ 57.8).
+    // SHOOT_SPOT_B: against the opposite wall in front of our other CELL (the one that is up
+    // after the HIVE tips). It is right next to the End Wall Flower, so the robot can intake
+    // and shoot without driving back across the field (like the KUDOS 15229 auto).
+    // The turret aims either way. TODO(tune): line x up with the real CELL openings.
+    static final double[] SHOOT_SPOT_A = {57.8, HALF_ROBOT, 90};
+    static final double[] SHOOT_SPOT_B   = {59.0, FIELD_SIZE - HALF_ROBOT, 270};
 
     // ---------------- START POSES (red) ----------------
     // Near starts ON the shooting spot and shoots its preload without moving.
     // Far starts on the alliance (left) wall between the left flower and the LOADING ZONE.
     // Both are legal per G304: own half, touching the wall, not in the LOADING ZONE,
     // not touching a FLOWER. TODO(tune): check against the robot's real footprint.
-    static final double[] START_NEAR = SHOOT_SPOT;
+    static final double[] START_NEAR = SHOOT_SPOT_A;
     static final double[] START_FAR  = {HALF_ROBOT, 72.0, 0};
 
     // ---------------- FLOWERS (red side) ----------------
@@ -52,15 +56,16 @@ public final class AutoPoses {
     static final double[] LANE_LOW  = {34.0, 28.0};
     static final double[] LANE_MID  = {34.0, 72.0};
     static final double[] LANE_HIGH = {34.0, 110.0};
-    /** Far robot's way to the shooting spot when its partner is using the lane. */
+    /** Far robot's way from its start to shooting spot A, staying near the wall. */
     static final double[] FAR_APPROACH = {22.0, 36.0};
 
     // ---------------- PARK (red LOADING ZONE) ----------------
     // The red LOADING ZONE is on the alliance wall, about x 0 - 11.5, y 94.3 - 117.9
     // (23 x 11 in). PARK = at least partly inside it at the end of AUTO (5 pts).
     // The two spots are 20 in apart so both robots fit; each is partly in the zone.
-    static final double[] PARK_LOW  = {HALF_ROBOT,  96.0, 0};   // Alliance Wall Flower robot
-    static final double[] PARK_HIGH = {HALF_ROBOT, 116.0, 0};   // End Wall Flower robot
+    // Solo autos take PARK_HIGH and leave PARK_LOW for the teammate.
+    static final double[] PARK_LOW  = {HALF_ROBOT,  96.0, 0};
+    static final double[] PARK_HIGH = {HALF_ROBOT, 116.0, 0};
 
     private static final PoseFactory POSES = PoseFactory.degrees();
 

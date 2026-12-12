@@ -23,27 +23,30 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shared routine for the eight BIOBUZZ autos. Each OpMode only picks an alliance, a start
- * spot and a FLOWER; the routes are built here from {@link AutoPoses}.
+ * Shared code for the eight BIOBUZZ autos. Each OpMode only picks an alliance, a start
+ * spot and a plan; the routes are built here from {@link AutoPoses}.
+ * The full guide with a diagram of every auto is in doc/AUTONOMOUS.md.
  *
- * Both robots on an alliance shoot from the same spot: against the audience wall (blue: rear
- * wall) right in front of our CELL that is tipped up. They take turns, timed on the AUTO
- * clock, and split the two FLOWERS on our side:
+ * Two plans for every start spot:
  *
- *   NEAR robot (starts on the shooting spot)
- *     1. Shoot the preload without moving.
- *     2. Drive to its FLOWER and intake.
- *     3. Wait until the Far robot has shot and left, come back, shoot again.
- *     4. Park in its half of the LOADING ZONE.
+ * Shooting spot A is against the wall in front of our CELL that starts tipped up (red: audience
+ * wall). Shooting spot B is against the opposite wall next to the End Wall Flower.
  *
- *   FAR robot (starts on the alliance wall)
- *     1. Wait until the Near robot has left the shooting spot, drive there, shoot.
- *     2. Drive to its FLOWER and intake.
- *     3. Park in its half of the LOADING ZONE. (No second shot.)
+ *   SOLO   - our teammate only leaves the wall and parks, so we work our whole side:
+ *              volley 1: preload, from shooting spot A
+ *              volley 2: intake at the Alliance Wall Flower, shoot from spot A
+ *              volley 3: intake at the End Wall Flower, shoot from spot B
+ *              park in the top half of our LOADING ZONE (teammate gets the bottom half)
  *
- * Pick your auto so you and your partner use DIFFERENT flowers:
- *   Near + Alliance Wall Flower  goes with  Far + End Wall Flower
- *   Near + End Wall Flower       goes with  Far + Alliance Wall Flower
+ *   SHARED - our teammate also scores. Run SHARED on BOTH robots:
+ *              Near takes the Alliance Wall Flower, parks in the bottom half
+ *              Far  takes the End Wall Flower, parks in the top half
+ *              each robot shoots twice; they take turns at spot A (Far shoots its
+ *              second volley from spot B),
+ *              timed on the AUTO clock
+ *
+ * A robot may hold at most 4 balls (G407), so every intake comes right after a volley.
+ * If the clock runs short, the robot skips its last volley and goes straight to park.
  *
  * "Shooting" and "intaking" are placeholders (the robot holds still) until the turret,
  * hood, flywheel and intake get auto commands.
@@ -58,62 +61,60 @@ public abstract class BiobuzzAuto extends OpMode {
 
     public enum Alliance { RED, BLUE }
     public enum StartSpot { NEAR, FAR }
-    /** Which of our two FLOWERS this auto uses. */
-    public enum FlowerSide {
-        /** On our alliance-station wall (red: left wall). */
-        ALLIANCE_WALL,
-        /** On the end wall past the HIVE (red: rear wall, blue: audience wall). */
-        END_WALL
+    public enum Plan {
+        /** Teammate only leaves and parks; we score from both of our FLOWERS. */
+        SOLO,
+        /** Teammate scores too; Near uses the Alliance Wall Flower, Far the End Wall Flower. */
+        SHARED
     }
 
     // ---------------- HOLD TIMES (placeholders) ----------------
     /** Pretend-shoot hold. TODO: replace with real turret/flywheel/transfer commands. */
     public static double SHOOT_MS = 3000;
-    /** Pretend-intake hold at the FLOWER. TODO: replace with real intake commands. */
+    /** Pretend-intake hold at a FLOWER. TODO: replace with real intake commands. */
     public static double INTAKE_MS = 1500;
 
-    // ---------------- TURN-TAKING TIMES (seconds on the AUTO clock) ----------------
-    // These keep the two robots out of each other's way at the shooting spot.
-    // TODO(tune): time both robots on the real field and adjust.
-    /** Far robot leaves its start no earlier than this (partner uses the Alliance Wall Flower). */
-    public static double FAR_GO_END_FLOWER_S = 3.5;
-    /** Far robot leaves its start no earlier than this (partner uses the End Wall Flower lane). */
-    public static double FAR_GO_ALLIANCE_FLOWER_S = 5.0;
-    /** Near robot leaves its Alliance Wall Flower for the second shot no earlier than this. */
-    public static double NEAR_RETURN_ALLIANCE_FLOWER_S = 11.5;
-    /** Near robot leaves its End Wall Flower for the second shot no earlier than this. */
-    public static double NEAR_RETURN_END_FLOWER_S = 11.0;
-    /** If the Near robot is not on its way back by this time, it skips the second shot and parks. */
-    public static double NEAR_SECOND_SHOT_LATEST_S = 20.0;
+    // ---------------- CLOCK TIMES (seconds into AUTO) ----------------
+    // TODO(tune): time the robot on the real field and adjust these.
+    /** SOLO: only start volley 3 (End Wall Flower) if we're done with volley 2 by now. */
+    public static double SOLO_VOLLEY3_LATEST_S = 17.0;
+    /** SHARED Far: leave the start no earlier than this, once Near has left the shooting spot. */
+    public static double SHARED_FAR_GO_S = 3.5;
+    /** SHARED Near: leave the flower for the second volley no earlier than this (Far has shot and left). */
+    public static double SHARED_NEAR_RETURN_S = 10.5;
+    /** SHARED Near: skip the second volley if we can't start back by this time. */
+    public static double SHARED_NEAR_VOLLEY2_LATEST_S = 20.0;
+    /** SHARED Far: skip the second volley if we're not done intaking by this time. */
+    public static double SHARED_FAR_VOLLEY2_LATEST_S = 23.0;
 
     private final Alliance alliance;
     private final StartSpot startSpot;
-    private final FlowerSide flowerSide;
+    private final Plan plan;
 
     private Follower follower;
     private final ElapsedTime autoClock = new ElapsedTime();
     private String phase = "waiting for START";
+    private int volleys = 0;
 
-    private Pose start, shootSpot, flower, park;
+    private Pose start, spotA, spotB, allianceFlower, endFlower, parkLow, parkHigh;
     private Pose laneLow, laneMid, laneHigh, farApproach;
 
-    protected BiobuzzAuto(Alliance alliance, StartSpot startSpot, FlowerSide flowerSide) {
+    protected BiobuzzAuto(Alliance alliance, StartSpot startSpot, Plan plan) {
         this.alliance = alliance;
         this.startSpot = startSpot;
-        this.flowerSide = flowerSide;
-    }
-
-    private boolean usesEndFlower() {
-        return flowerSide == FlowerSide.END_WALL;
+        this.plan = plan;
     }
 
     private void buildPoses() {
         boolean blue = alliance == Alliance.BLUE;
 
-        start     = AutoPoses.of(startSpot == StartSpot.NEAR ? AutoPoses.START_NEAR : AutoPoses.START_FAR, blue);
-        shootSpot = AutoPoses.of(AutoPoses.SHOOT_SPOT, blue);
-        flower    = AutoPoses.of(usesEndFlower() ? AutoPoses.END_FLOWER_INTAKE : AutoPoses.ALLIANCE_FLOWER_INTAKE, blue);
-        park      = AutoPoses.of(usesEndFlower() ? AutoPoses.PARK_HIGH : AutoPoses.PARK_LOW, blue);
+        start          = AutoPoses.of(startSpot == StartSpot.NEAR ? AutoPoses.START_NEAR : AutoPoses.START_FAR, blue);
+        spotA          = AutoPoses.of(AutoPoses.SHOOT_SPOT_A, blue);
+        spotB          = AutoPoses.of(AutoPoses.SHOOT_SPOT_B, blue);
+        allianceFlower = AutoPoses.of(AutoPoses.ALLIANCE_FLOWER_INTAKE, blue);
+        endFlower      = AutoPoses.of(AutoPoses.END_FLOWER_INTAKE, blue);
+        parkLow        = AutoPoses.of(AutoPoses.PARK_LOW, blue);
+        parkHigh       = AutoPoses.of(AutoPoses.PARK_HIGH, blue);
 
         laneLow     = AutoPoses.at(AutoPoses.LANE_LOW, 90, blue);
         laneMid     = AutoPoses.at(AutoPoses.LANE_MID, 90, blue);
@@ -121,11 +122,12 @@ public abstract class BiobuzzAuto extends OpMode {
         farApproach = AutoPoses.at(AutoPoses.FAR_APPROACH, 0, blue);
     }
 
-    // ---------------- COMMAND HELPERS ----------------
+    // ---------------- BUILDING BLOCKS ----------------
 
     /** Drives straight through each pose in turn (one Pedro path per leg). */
-    private Command driveThrough(Pose... poses) {
+    private Command drive(String label, Pose... poses) {
         List<Command> legs = new ArrayList<>();
+        legs.add(setPhase(label));
         for (int i = 0; i + 1 < poses.length; i++) {
             Pose from = poses[i];
             Pose to = poses[i + 1];
@@ -138,17 +140,17 @@ public abstract class BiobuzzAuto extends OpMode {
         return instant(() -> phase = name);
     }
 
-    /** Holds still on the shooting spot for SHOOT_MS. */
-    private Command pretendShoot() {
+    /** Holds still at a shooting spot for SHOOT_MS and counts the volley. */
+    private Command shoot(Pose spot) {
         return sequential(
-                setPhase("shooting (pretend)"),
-                race(waitMs(SHOOT_MS), hold(follower, shootSpot)));
+                instant(() -> { volleys++; phase = "shooting volley " + volleys + " (pretend)"; }),
+                race(waitMs(SHOOT_MS), hold(follower, spot)));
     }
 
-    /** Holds still at the FLOWER for INTAKE_MS. */
-    private Command pretendIntake() {
+    /** Holds still at a FLOWER for INTAKE_MS. */
+    private Command intake(Pose flower) {
         return sequential(
-                setPhase("intaking (pretend)"),
+                setPhase("intaking at flower (pretend)"),
                 race(waitMs(INTAKE_MS), hold(follower, flower)));
     }
 
@@ -156,63 +158,68 @@ public abstract class BiobuzzAuto extends OpMode {
         return sequential(setPhase(why), waitUntil(() -> autoClock.seconds() >= seconds));
     }
 
-    // ---------------- ROUTES ----------------
-
-    private Command spotToFlower() {
-        return usesEndFlower()
-                ? driveThrough(shootSpot, laneLow, laneHigh, flower)
-                : driveThrough(shootSpot, flower);
+    private Command ifTimeLeft(double latestSeconds, Command thenDo, Command otherwise) {
+        return conditional(() -> autoClock.seconds() < latestSeconds, thenDo, otherwise);
     }
 
-    private Command flowerToSpot() {
-        return usesEndFlower()
-                ? driveThrough(flower, laneHigh, laneLow, shootSpot)
-                : driveThrough(flower, shootSpot);
-    }
+    // ---------------- PLANS ----------------
 
-    private Command spotToPark() {
-        return usesEndFlower()
-                ? driveThrough(shootSpot, laneLow, laneHigh, park)
-                : driveThrough(shootSpot, park);
-    }
-
-    private Command flowerToPark() {
-        return driveThrough(flower, park);
-    }
-
-    private Command nearRoutine() {
-        double returnAt = usesEndFlower() ? NEAR_RETURN_END_FLOWER_S : NEAR_RETURN_ALLIANCE_FLOWER_S;
+    private Command soloRoutine() {
+        Command firstVolley = startSpot == StartSpot.NEAR
+                ? shoot(spotA)                                          // Near starts on spot A
+                : sequential(drive("to shooting spot A", start, farApproach, spotA),
+                             shoot(spotA));
         return sequential(
-                pretendShoot(),                                     // preload, from the start
-                setPhase("to flower"), spotToFlower(),
-                pretendIntake(),
-                waitForClock("waiting for partner to shoot", returnAt),
-                conditional(
-                        () -> autoClock.seconds() < NEAR_SECOND_SHOT_LATEST_S,
+                firstVolley,                                                     // volley 1: preload
+                drive("to alliance wall flower", spotA, allianceFlower),
+                intake(allianceFlower),
+                drive("back to shooting spot A", allianceFlower, spotA),
+                shoot(spotA),                                            // volley 2
+                ifTimeLeft(SOLO_VOLLEY3_LATEST_S,
                         sequential(
-                                setPhase("back to shooting spot"), flowerToSpot(),
-                                pretendShoot(),                     // second shot
-                                setPhase("to park"), spotToPark()),
-                        sequential(
-                                setPhase("out of time: to park"), flowerToPark())),
+                                drive("to end wall flower", spotA, laneLow, laneHigh, endFlower),
+                                intake(endFlower),
+                                drive("to shooting spot B", endFlower, spotB),
+                                shoot(spotB),                                // volley 3
+                                drive("to park", spotB, laneHigh, parkHigh)),
+                        drive("out of time: to park", spotA, laneLow, laneHigh, parkHigh)),
                 setPhase("parked"));
     }
 
-    private Command farRoutine() {
-        double goAt = usesEndFlower() ? FAR_GO_END_FLOWER_S : FAR_GO_ALLIANCE_FLOWER_S;
-        // With the End Wall Flower, our partner is at the alliance-wall flower, so use the lane.
-        // With the Alliance Wall Flower, our partner is using the lane, so stay near the wall.
-        Command toSpot = usesEndFlower()
-                ? driveThrough(start, laneMid, laneLow, shootSpot)
-                : driveThrough(start, farApproach, shootSpot);
+    private Command sharedNearRoutine() {
         return sequential(
-                waitForClock("waiting for partner to shoot", goAt),
-                setPhase("to shooting spot"), toSpot,
-                pretendShoot(),
-                setPhase("to flower"), spotToFlower(),
-                pretendIntake(),
-                setPhase("to park"), flowerToPark(),
+                shoot(spotA),                                            // volley 1: preload
+                drive("to alliance wall flower", spotA, allianceFlower),
+                intake(allianceFlower),
+                waitForClock("waiting for teammate to shoot", SHARED_NEAR_RETURN_S),
+                ifTimeLeft(SHARED_NEAR_VOLLEY2_LATEST_S,
+                        sequential(
+                                drive("back to shooting spot A", allianceFlower, spotA),
+                                shoot(spotA),                            // volley 2
+                                drive("to park", spotA, parkLow)),
+                        drive("out of time: to park", allianceFlower, parkLow)),
                 setPhase("parked"));
+    }
+
+    private Command sharedFarRoutine() {
+        return sequential(
+                waitForClock("waiting for teammate to shoot", SHARED_FAR_GO_S),
+                drive("to shooting spot A", start, laneMid, laneLow, spotA),
+                shoot(spotA),                                            // volley 1: preload
+                drive("to end wall flower", spotA, laneLow, laneHigh, endFlower),
+                intake(endFlower),
+                ifTimeLeft(SHARED_FAR_VOLLEY2_LATEST_S,
+                        sequential(
+                                drive("to shooting spot B", endFlower, spotB),
+                                shoot(spotB),                                // volley 2
+                                drive("to park", spotB, laneHigh, parkHigh)),
+                        drive("out of time: to park", endFlower, parkHigh)),
+                setPhase("parked"));
+    }
+
+    private Command routine() {
+        if (plan == Plan.SOLO) return soloRoutine();
+        return startSpot == StartSpot.NEAR ? sharedNearRoutine() : sharedFarRoutine();
     }
 
     // ---------------- OPMODE ----------------
@@ -232,9 +239,16 @@ public abstract class BiobuzzAuto extends OpMode {
         telemetry.addLine(">> " + (info != null ? info.name() : getClass().getSimpleName()) + " <<");
         telemetry.addData("Alliance", alliance);
         telemetry.addData("Start", "%s start", startSpot);
-        telemetry.addData("Flower", flowerSide == FlowerSide.END_WALL
-                ? "End Wall Flower (partner: Alliance Wall Flower)"
-                : "Alliance Wall Flower (partner: End Wall Flower)");
+        if (plan == Plan.SOLO) {
+            telemetry.addData("Plan", "SOLO: 3 volleys, both flowers");
+            telemetry.addData("Teammate", "just leave the wall and park (bottom of loading zone)");
+        } else {
+            telemetry.addData("Plan", "SHARED: 2 volleys, %s",
+                    startSpot == StartSpot.NEAR ? "Alliance Wall Flower" : "End Wall Flower");
+            telemetry.addData("Teammate", "must run the %s %s Start - Shared auto",
+                    alliance == Alliance.RED ? "Red" : "Blue",
+                    startSpot == StartSpot.NEAR ? "Far" : "Near");
+        }
         telemetry.addData("TeleOp after auto", TELEOP_NAME);
         telemetry.update();
     }
@@ -242,7 +256,7 @@ public abstract class BiobuzzAuto extends OpMode {
     @Override
     public void start() {
         autoClock.reset();
-        schedule(startSpot == StartSpot.NEAR ? nearRoutine() : farRoutine());
+        schedule(routine());
     }
 
     @Override
@@ -253,6 +267,7 @@ public abstract class BiobuzzAuto extends OpMode {
         Pose pose = follower.pose();
         telemetry.addData("Time", "%.1f s", autoClock.seconds());
         telemetry.addData("Phase", phase);
+        telemetry.addData("Volleys", volleys);
         telemetry.addData("Pose", "x=%.1f y=%.1f h=%.1f deg",
                 pose.x(), pose.y(), Math.toDegrees(pose.heading()));
         telemetry.update();
