@@ -38,7 +38,7 @@ loading zone and leave the bottom half for our teammate.
 
 **Shared**: both robots score. Near shoots first and goes to the Alliance Wall Flower; Far waits
 until 3.5 s, takes shooting spot A, then heads up the lane to the End Wall Flower and shoots
-again from the rear wall. Near comes back for its second volley at 10.5 s, once Far has left.
+again from spot B. Near comes back for its second volley at 10.5 s, once Far has left.
 
 ## Red Near Start
 
